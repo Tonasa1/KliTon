@@ -2636,6 +2636,8 @@ export default function App() {
                   });
                   // Petugas yang sedang bertugas = event terakhir hari ini adalah 'Check In'
                   const onDutyList = Object.values(latestEvents).filter(ev => ev.type === 'Check In');
+                  // Petugas yang sudah selesai tugas = event terakhir hari ini adalah 'Check Out'
+                  const checkedOutList = Object.values(latestEvents).filter(ev => ev.type === 'Check Out');
                   const auditList = typeof db.getMultiAccountAudit === 'function' ? db.getMultiAccountAudit() : [];
                   const multiDevs = auditList.filter(d => d.isMultiAccount);
 
