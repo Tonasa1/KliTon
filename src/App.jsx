@@ -1646,10 +1646,14 @@ export default function App() {
     });
   };
 
+  const toLocalYMD = (dt) => `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+  const parseStartDateBoundary = (d) => d ? new Date(d.includes('T') ? d : `${d}T00:00:00`) : null;
+  const parseEndDateBoundary = (d) => d ? new Date(d.includes('T') ? d : `${d}T23:59:59.999`) : null;
+
   const applyPeriodPreset = (preset, setStart, setEnd, setPresetState) => {
     setPresetState(preset);
     const now = new Date();
-    const today = now.toISOString().split('T')[0];
+    const today = toLocalYMD(now);
     
     if (preset === 'today') {
       setStart(today);
@@ -1657,7 +1661,7 @@ export default function App() {
     } else if (preset === '7days') {
       const d = new Date();
       d.setDate(d.getDate() - 6);
-      setStart(d.toISOString().split('T')[0]);
+      setStart(toLocalYMD(d));
       setEnd(today);
     } else if (preset === 'this_month') {
       const y = now.getFullYear();
@@ -1674,11 +1678,13 @@ export default function App() {
     try {
       if (type === 'audit') {
         const auditList = typeof db.getMultiAccountAudit === 'function' ? db.getMultiAccountAudit() : [];
+        const startBound = parseStartDateBoundary(startDate);
+        const endBound = parseEndDateBoundary(endDate);
         const filteredAudit = auditList.filter(dev => {
           if (!dev.lastActive) return true;
           const itemDate = new Date(dev.lastActive);
-          const afterStart = startDate ? itemDate >= new Date(startDate) : true;
-          const beforeEnd = endDate ? itemDate <= new Date(endDate + 'T23:59:59') : true;
+          const afterStart = startBound ? itemDate >= startBound : true;
+          const beforeEnd = endBound ? itemDate <= endBound : true;
           return afterStart && beforeEnd;
         });
 
@@ -1715,12 +1721,14 @@ export default function App() {
         else if (type === 'handover') rawList = rawList.filter(h => h.senderName === currentUser.name || h.receiverName === currentUser.name);
       }
 
+      const startBound = parseStartDateBoundary(startDate);
+      const endBound = parseEndDateBoundary(endDate);
       const filtered = rawList.filter(item => {
         const ts = item.timestamp || item.sentAt || item.lastActive || item.created_at;
         if (!ts) return true;
         const itemDate = new Date(ts);
-        const afterStart = startDate ? itemDate >= new Date(startDate) : true;
-        const beforeEnd = endDate ? itemDate <= new Date(endDate + 'T23:59:59') : true;
+        const afterStart = startBound ? itemDate >= startBound : true;
+        const beforeEnd = endBound ? itemDate <= endBound : true;
         return afterStart && beforeEnd;
       });
 
@@ -1781,47 +1789,121 @@ export default function App() {
     });
   };
 
-  const handleExportCSV = () => {
-    if (historySubTab === 'suhu') {
-      const success = db.exportToCSV(filteredReports);
-      if (success) showToast("Laporan suhu diekspor ke file CSV!", "success");
-      else showToast("Tidak ada data laporan suhu untuk diekspor.", "error");
-    } else if (historySubTab === 'kegiatan') {
-      const success = db.exportActivitiesToCSV(filteredActivities);
-      if (success) showToast("Laporan kegiatan diekspor ke file CSV!", "success");
-      else showToast("Tidak ada data kegiatan untuk diekspor.", "error");
-    } else if (historySubTab === 'audit') {
-      const auditData = typeof db.getMultiAccountAudit === 'function' ? db.getMultiAccountAudit() : [];
-      const success = db.exportAuditToCSV(auditData);
-      if (success) showToast("Laporan audit diekspor ke file CSV!", "success");
-      else showToast("Tidak ada data audit untuk diekspor.", "error");
-    } else {
-      const success = db.exportAttendanceToCSV(filteredAttendance);
-      if (success) showToast("Laporan absensi diekspor ke file CSV!", "success");
-      else showToast("Tidak ada data absensi untuk diekspor.", "error");
+  const handleHistoryExport = async (format = 'excel', forcedType = null) => {
+    try {
+      let type = forcedType;
+      if (!type) {
+        if (currentUser?.role === 'KOPKAR') {
+          type = historySubTab;
+        } else if ((currentUser?.jobdesk || 'suhu') !== 'suhu') {
+          type = historyActSubTab === 'serah_terima' ? 'handover' : historyActSubTab;
+        } else {
+          type = historySubTab === 'serah_terima' ? 'handover' : historySubTab;
+        }
+      }
+
+      if (type === 'audit') {
+        return await handleDownloadDataset('audit', historyStartDate, historyEndDate, format);
+      }
+
+      showToast("Menarik data lengkap dari Cloud...", "info");
+      let rawList = await db.fetchDatasetForPeriod(type, historyStartDate, historyEndDate);
+
+      if (currentUser && currentUser.role === 'Operator') {
+        if (type === 'suhu') rawList = rawList.filter(r => r.officer === currentUser.name);
+        else if (type === 'absensi') rawList = rawList.filter(a => a.officer === currentUser.name);
+        else if (type === 'kegiatan') rawList = rawList.filter(a => a.officer === currentUser.name);
+        else if (type === 'handover') rawList = rawList.filter(h => h.senderName === currentUser.name || h.receiverName === currentUser.name);
+      } else if (currentUser && currentUser.role === 'Supervisor') {
+        if (type === 'suhu' || type === 'absensi' || type === 'kegiatan') {
+          rawList = rawList.filter(item => !item.jobdesk || item.jobdesk === currentUser.jobdesk);
+        }
+      }
+
+      const startBound = parseStartDateBoundary(historyStartDate);
+      const endBound = parseEndDateBoundary(historyEndDate);
+
+      const filtered = rawList.filter(item => {
+        const ts = item.timestamp || item.sentAt || item.lastActive || item.created_at;
+        if (ts) {
+          const itemDate = new Date(ts);
+          if (startBound && itemDate < startBound) return false;
+          if (endBound && itemDate > endBound) return false;
+        }
+
+        if (type === 'absensi') {
+          const matchOfficer = filterAttOfficer === 'Semua' || item.officer === filterAttOfficer;
+          const matchType = filterAttType === 'Semua' || item.type === filterAttType;
+          const term = searchAttQuery.toLowerCase();
+          const matchSearch =
+            (item.officer && item.officer.toLowerCase().includes(term)) ||
+            (item.type && item.type.toLowerCase().includes(term)) ||
+            (item.isFakeGps ? 'fake' : '').includes(term);
+          return matchOfficer && matchType && matchSearch;
+        }
+        if (type === 'suhu') {
+          const matchLocation = filterLocation === 'Semua' || item.location === filterLocation;
+          const matchStatus = filterStatus === 'Semua' || item.status === filterStatus;
+          const term = searchQuery.toLowerCase();
+          const matchSearch =
+            (item.officer && item.officer.toLowerCase().includes(term)) ||
+            (item.location && item.location.toLowerCase().includes(term)) ||
+            (item.equipmentName && item.equipmentName.toLowerCase().includes(term)) ||
+            (item.temperature !== undefined && item.temperature !== null && item.temperature.toString().includes(term)) ||
+            (item.notes && item.notes.toLowerCase().includes(term));
+          return matchLocation && matchStatus && matchSearch;
+        }
+        if (type === 'kegiatan') {
+          const matchLocation = filterActLocation === 'Semua' || item.location === filterActLocation;
+          const term = searchActQuery.toLowerCase();
+          const matchSearch =
+            (item.officer && item.officer.toLowerCase().includes(term)) ||
+            (item.location && item.location.toLowerCase().includes(term)) ||
+            (item.description && item.description.toLowerCase().includes(term)) ||
+            (item.notes && item.notes.toLowerCase().includes(term));
+          return matchLocation && matchSearch;
+        }
+        return true;
+      });
+
+      if (filtered.length === 0) {
+        showToast("Tidak ada data pada periode waktu yang dipilih.", "error");
+        return;
+      }
+
+      let success = false;
+      if (format === 'excel' || format === 'xlsx') {
+        if (type === 'suhu') success = db.exportToExcel(filtered);
+        else if (type === 'absensi') success = db.exportAttendanceToExcel(filtered);
+        else if (type === 'kegiatan') success = db.exportActivitiesToExcel(filtered);
+        else if (type === 'handover') success = db.exportHandoversToExcel(filtered);
+      } else if (format === 'csv') {
+        if (type === 'suhu') success = db.exportToCSV(filtered);
+        else if (type === 'absensi') success = db.exportAttendanceToCSV(filtered);
+        else if (type === 'kegiatan') success = db.exportActivitiesToCSV(filtered);
+        else if (type === 'handover') success = db.exportHandoversToCSV(filtered);
+      } else {
+        if (type === 'suhu') success = db.exportToPDF(filtered);
+        else if (type === 'absensi') success = db.exportAttendanceToPDF(filtered);
+        else if (type === 'kegiatan') success = db.exportActivitiesToPDF(filtered);
+        else if (type === 'handover') success = db.exportHandoversToPDF(filtered);
+      }
+
+      if (success) {
+        const label = historyStartDate && historyEndDate ? `${historyStartDate} s/d ${historyEndDate}` : (historyStartDate ? `sejak ${historyStartDate}` : 'semua waktu');
+        showToast(`Laporan ${type} periode ${label} berhasil diunduh (${filtered.length} data)!`, "success");
+      } else {
+        showToast("Gagal mengunduh laporan.", "error");
+      }
+    } catch (err) {
+      console.error("handleHistoryExport error:", err);
+      showToast("Terjadi kendala saat mengunduh: " + (err.message || "Gagal"), "error");
     }
   };
 
-  const handleExportExcel = () => {
-    if (historySubTab === 'suhu') {
-      const success = db.exportToExcel(filteredReports);
-      if (success) showToast("Laporan suhu diekspor ke file Excel (.xlsx) rapi!", "success");
-      else showToast("Tidak ada data laporan suhu untuk diekspor.", "error");
-    } else if (historySubTab === 'kegiatan') {
-      const success = db.exportActivitiesToExcel(filteredActivities);
-      if (success) showToast("Laporan kegiatan diekspor ke file Excel (.xlsx) rapi!", "success");
-      else showToast("Tidak ada data kegiatan untuk diekspor.", "error");
-    } else if (historySubTab === 'audit') {
-      const auditData = typeof db.getMultiAccountAudit === 'function' ? db.getMultiAccountAudit() : [];
-      const success = db.exportAuditToExcel(auditData);
-      if (success) showToast("Laporan audit diekspor ke file Excel (.xlsx) rapi!", "success");
-      else showToast("Tidak ada data audit untuk diekspor.", "error");
-    } else {
-      const success = db.exportAttendanceToExcel(filteredAttendance);
-      if (success) showToast("Laporan absensi diekspor ke file Excel (.xlsx) rapi!", "success");
-      else showToast("Tidak ada data absensi untuk diekspor.", "error");
-    }
-  };
+  const handleExportCSV = () => handleHistoryExport('csv');
+
+  const handleExportExcel = () => handleHistoryExport('excel');
 
   // --- CLOUD SYNC MANAGEMENT (SUPABASE) ---
   const handleSaveSupabaseConfig = async (e) => {
@@ -2102,8 +2184,8 @@ export default function App() {
       
     // Date filter
     const itemDate = new Date(r.timestamp);
-    const afterStart = historyStartDate ? itemDate >= new Date(historyStartDate) : true;
-    const beforeEnd = historyEndDate ? itemDate <= new Date(historyEndDate + 'T23:59:59') : true;
+    const afterStart = historyStartDate ? itemDate >= parseStartDateBoundary(historyStartDate) : true;
+    const beforeEnd = historyEndDate ? itemDate <= parseEndDateBoundary(historyEndDate) : true;
 
     return matchLocation && matchStatus && matchSearch && afterStart && beforeEnd;
   });
@@ -2130,8 +2212,8 @@ export default function App() {
 
     // Date filter
     const itemDate = new Date(a.timestamp);
-    const afterStart = historyStartDate ? itemDate >= new Date(historyStartDate) : true;
-    const beforeEnd = historyEndDate ? itemDate <= new Date(historyEndDate + 'T23:59:59') : true;
+    const afterStart = historyStartDate ? itemDate >= parseStartDateBoundary(historyStartDate) : true;
+    const beforeEnd = historyEndDate ? itemDate <= parseEndDateBoundary(historyEndDate) : true;
 
     return matchOfficer && matchType && matchSearch && afterStart && beforeEnd;
   });
@@ -2153,8 +2235,8 @@ export default function App() {
       
     // Date filter
     const itemDate = new Date(a.timestamp);
-    const afterStart = historyStartDate ? itemDate >= new Date(historyStartDate) : true;
-    const beforeEnd = historyEndDate ? itemDate <= new Date(historyEndDate + 'T23:59:59') : true;
+    const afterStart = historyStartDate ? itemDate >= parseStartDateBoundary(historyStartDate) : true;
+    const beforeEnd = historyEndDate ? itemDate <= parseEndDateBoundary(historyEndDate) : true;
       
     return matchLocation && matchSearch && afterStart && beforeEnd;
   });
@@ -2670,7 +2752,7 @@ export default function App() {
                       </div>
 
                       {/* Quick Actions */}
-                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px', marginBottom: '16px' }}>
+                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px', marginBottom: '10px' }}>
                         <button 
                           className="btn btn-secondary"
                           onClick={() => { setActiveTab('history'); setHistorySubTab('absensi'); }}
@@ -2686,6 +2768,17 @@ export default function App() {
                           <Smartphone size={16} /> Audit Titip Absen
                         </button>
                       </div>
+                      <button
+                        className="btn btn-primary"
+                        onClick={() => {
+                          setDownloadModalType('absensi');
+                          applyPeriodPreset('this_month', setDownloadModalStart, setDownloadModalEnd, setDownloadModalPreset);
+                          setShowPeriodDownloadModal(true);
+                        }}
+                        style={{ width: '100%', padding: '11px 14px', borderRadius: '10px', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px', fontSize: '0.85rem', fontWeight: '700', background: '#16a34a', borderColor: '#16a34a', marginBottom: '16px' }}
+                      >
+                        <Download size={16} /> 📥 Unduh Riwayat Absensi (Excel / PDF / CSV)
+                      </button>
 
                       {/* MAIN SECTION: SEDANG BERTUGAS (LIVE) */}
                       <div className="glass-card" style={{ padding: '16px', marginBottom: '16px' }}>
@@ -2703,7 +2796,13 @@ export default function App() {
                           </div>
                           <button 
                             className="btn btn-secondary"
-                            onClick={() => { setDownloadModalType('absensi'); setShowPeriodDownloadModal(true); }}
+                            onClick={() => {
+                              setDownloadModalType('absensi');
+                              if (!downloadModalStart) {
+                                applyPeriodPreset('this_month', setDownloadModalStart, setDownloadModalEnd, setDownloadModalPreset);
+                              }
+                              setShowPeriodDownloadModal(true);
+                            }}
                             style={{ padding: '6px 10px', fontSize: '0.7rem', borderRadius: '8px', display: 'flex', alignItems: 'center', gap: '4px' }}
                           >
                             <Download size={12} /> Unduh Laporan
@@ -3799,7 +3898,16 @@ export default function App() {
                 <button 
                   className="btn btn-secondary" 
                   onClick={() => {
-                    setDownloadModalType(historySubTab === 'serah_terima' ? 'handover' : historySubTab);
+                    let activeType = historySubTab === 'serah_terima' ? 'handover' : historySubTab;
+                    if (currentUser?.role === 'KOPKAR') {
+                      activeType = historySubTab;
+                    } else if ((currentUser?.jobdesk || 'suhu') !== 'suhu') {
+                      activeType = historyActSubTab === 'serah_terima' ? 'handover' : historyActSubTab;
+                    }
+                    setDownloadModalType(activeType);
+                    setDownloadModalStart(historyStartDate);
+                    setDownloadModalEnd(historyEndDate);
+                    setDownloadModalPreset(historyPeriodPreset);
                     setShowPeriodDownloadModal(true);
                   }}
                   style={{ padding: '4px 10px', fontSize: '0.7rem', height: 'auto', borderRadius: '8px', color: 'var(--primary)', borderColor: 'var(--primary)', background: 'rgba(59, 130, 246, 0.08)', display: 'flex', alignItems: 'center', gap: '5px' }}
@@ -3849,7 +3957,7 @@ export default function App() {
             </div>
 
             {/* Sub-Tab 1: Suhu Alat */}
-            {(currentUser.jobdesk || 'suhu') === 'suhu' && historySubTab === 'suhu' && (
+            {currentUser.role !== 'KOPKAR' && (currentUser.jobdesk || 'suhu') === 'suhu' && historySubTab === 'suhu' && (
               <div>
                 <div className="glass-card" style={{ padding: '14px' }}>
                   <div className="form-group" style={{ marginBottom: '10px' }}>
@@ -3899,13 +4007,13 @@ export default function App() {
                     Ditemukan {filteredReports.length} Laporan Suhu
                   </span>
                   <div style={{ display: 'flex', gap: '8px' }}>
-                    <button className="btn btn-secondary" onClick={handleExportExcel} style={{ padding: '6px 12px', fontSize: '0.7rem', height: 'auto', borderRadius: '8px', color: '#10b981', borderColor: 'rgba(16, 185, 129, 0.4)', fontWeight: '600' }}>
+                    <button className="btn btn-secondary" onClick={() => handleHistoryExport('excel', 'suhu')} style={{ padding: '6px 12px', fontSize: '0.7rem', height: 'auto', borderRadius: '8px', color: '#10b981', borderColor: 'rgba(16, 185, 129, 0.4)', fontWeight: '600' }}>
                       <Download size={14} /> Excel (.xlsx)
                     </button>
-                    <button className="btn btn-secondary" onClick={() => db.exportToPDF(filteredReports)} style={{ padding: '6px 12px', fontSize: '0.7rem', height: 'auto', borderRadius: '8px' }}>
+                    <button className="btn btn-secondary" onClick={() => handleHistoryExport('pdf', 'suhu')} style={{ padding: '6px 12px', fontSize: '0.7rem', height: 'auto', borderRadius: '8px' }}>
                       <Download size={14} /> PDF
                     </button>
-                    <button className="btn btn-secondary" onClick={handleExportCSV} style={{ padding: '6px 12px', fontSize: '0.7rem', height: 'auto', borderRadius: '8px' }}>
+                    <button className="btn btn-secondary" onClick={() => handleHistoryExport('csv', 'suhu')} style={{ padding: '6px 12px', fontSize: '0.7rem', height: 'auto', borderRadius: '8px' }}>
                       <Download size={14} /> CSV
                     </button>
                   </div>
@@ -3960,7 +4068,7 @@ export default function App() {
             )}
 
             {/* Sub-Tab 2: Kegiatan (Inspeksi / Analis) */}
-            {(currentUser.jobdesk || 'suhu') !== 'suhu' && historyActSubTab === 'kegiatan' && (
+            {currentUser.role !== 'KOPKAR' && (currentUser.jobdesk || 'suhu') !== 'suhu' && historyActSubTab === 'kegiatan' && (
               <div>
                 <div className="glass-card" style={{ padding: '14px' }}>
                   <div className="form-group" style={{ marginBottom: '10px' }}>
@@ -3994,13 +4102,13 @@ export default function App() {
                     Ditemukan {filteredActivities.length} Kegiatan
                   </span>
                   <div style={{ display: 'flex', gap: '8px' }}>
-                    <button className="btn btn-secondary" onClick={handleExportExcel} style={{ padding: '6px 12px', fontSize: '0.7rem', height: 'auto', borderRadius: '8px', color: '#10b981', borderColor: 'rgba(16, 185, 129, 0.4)', fontWeight: '600' }}>
+                    <button className="btn btn-secondary" onClick={() => handleHistoryExport('excel', 'kegiatan')} style={{ padding: '6px 12px', fontSize: '0.7rem', height: 'auto', borderRadius: '8px', color: '#10b981', borderColor: 'rgba(16, 185, 129, 0.4)', fontWeight: '600' }}>
                       <Download size={14} /> Excel (.xlsx)
                     </button>
-                    <button className="btn btn-secondary" onClick={() => db.exportActivitiesToPDF(filteredActivities)} style={{ padding: '6px 12px', fontSize: '0.7rem', height: 'auto', borderRadius: '8px' }}>
+                    <button className="btn btn-secondary" onClick={() => handleHistoryExport('pdf', 'kegiatan')} style={{ padding: '6px 12px', fontSize: '0.7rem', height: 'auto', borderRadius: '8px' }}>
                       <Download size={14} /> PDF
                     </button>
-                    <button className="btn btn-secondary" onClick={() => db.exportActivitiesToCSV(filteredActivities)} style={{ padding: '6px 12px', fontSize: '0.7rem', height: 'auto', borderRadius: '8px' }}>
+                    <button className="btn btn-secondary" onClick={() => handleHistoryExport('csv', 'kegiatan')} style={{ padding: '6px 12px', fontSize: '0.7rem', height: 'auto', borderRadius: '8px' }}>
                       <Download size={14} /> CSV
                     </button>
                   </div>
@@ -4101,13 +4209,13 @@ export default function App() {
                     Ditemukan {filteredAttendance.length} Riwayat Absensi
                   </span>
                   <div style={{ display: 'flex', gap: '8px' }}>
-                    <button className="btn btn-secondary" onClick={handleExportExcel} style={{ padding: '6px 12px', fontSize: '0.7rem', height: 'auto', borderRadius: '8px', color: '#10b981', borderColor: 'rgba(16, 185, 129, 0.4)', fontWeight: '600' }}>
+                    <button className="btn btn-secondary" onClick={() => handleHistoryExport('excel', 'absensi')} style={{ padding: '6px 12px', fontSize: '0.7rem', height: 'auto', borderRadius: '8px', color: '#10b981', borderColor: 'rgba(16, 185, 129, 0.4)', fontWeight: '600' }}>
                       <Download size={14} /> Excel (.xlsx)
                     </button>
-                    <button className="btn btn-secondary" onClick={() => db.exportAttendanceToPDF(filteredAttendance)} style={{ padding: '6px 12px', fontSize: '0.7rem', height: 'auto', borderRadius: '8px' }}>
+                    <button className="btn btn-secondary" onClick={() => handleHistoryExport('pdf', 'absensi')} style={{ padding: '6px 12px', fontSize: '0.7rem', height: 'auto', borderRadius: '8px' }}>
                       <Download size={14} /> PDF
                     </button>
-                    <button className="btn btn-secondary" onClick={handleExportCSV} style={{ padding: '6px 12px', fontSize: '0.7rem', height: 'auto', borderRadius: '8px' }}>
+                    <button className="btn btn-secondary" onClick={() => handleHistoryExport('csv', 'absensi')} style={{ padding: '6px 12px', fontSize: '0.7rem', height: 'auto', borderRadius: '8px' }}>
                       <Download size={14} /> CSV
                     </button>
                   </div>
@@ -5051,8 +5159,8 @@ ALTER TABLE settings DISABLE ROW LEVEL SECURITY;`}
                   const ts = item.timestamp || item.sentAt || item.lastActive || item.created_at;
                   if (!ts) return true;
                   const itemDate = new Date(ts);
-                  const afterStart = downloadModalStart ? itemDate >= new Date(downloadModalStart) : true;
-                  const beforeEnd = downloadModalEnd ? itemDate <= new Date(downloadModalEnd + 'T23:59:59') : true;
+                  const afterStart = downloadModalStart ? itemDate >= parseStartDateBoundary(downloadModalStart) : true;
+                  const beforeEnd = downloadModalEnd ? itemDate <= parseEndDateBoundary(downloadModalEnd) : true;
                   return afterStart && beforeEnd;
                 }).length;
 
@@ -5194,7 +5302,7 @@ ALTER TABLE settings DISABLE ROW LEVEL SECURITY;`}
                     { id: 'kegiatan', label: '📋 Data Kegiatan' },
                     { id: 'handover', label: '🔄 Data Handover' },
                     { id: 'audit', label: '📱 Audit & Titip Absen' }
-                  ].map(t => (
+                  ].filter(t => currentUser?.role === 'KOPKAR' ? (t.id === 'absensi' || t.id === 'audit') : true).map(t => (
                     <button
                       key={t.id}
                       type="button"
@@ -5283,8 +5391,8 @@ ALTER TABLE settings DISABLE ROW LEVEL SECURITY;`}
                   const ts = item.timestamp || item.sentAt || item.lastActive || item.created_at;
                   if (!ts) return true;
                   const itemDate = new Date(ts);
-                  const afterStart = downloadModalStart ? itemDate >= new Date(downloadModalStart) : true;
-                  const beforeEnd = downloadModalEnd ? itemDate <= new Date(downloadModalEnd + 'T23:59:59') : true;
+                  const afterStart = downloadModalStart ? itemDate >= parseStartDateBoundary(downloadModalStart) : true;
+                  const beforeEnd = downloadModalEnd ? itemDate <= parseEndDateBoundary(downloadModalEnd) : true;
                   return afterStart && beforeEnd;
                 }).length;
 
