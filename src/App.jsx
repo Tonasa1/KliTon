@@ -2634,6 +2634,8 @@ export default function App() {
                   todayAtt.sort((a,b) => new Date(a.timestamp) - new Date(b.timestamp)).forEach(a => {
                     latestEvents[a.officer] = a;
                   });
+                  // Petugas yang sedang bertugas = event terakhir hari ini adalah 'Check In'
+                  const onDutyList = Object.values(latestEvents).filter(ev => ev.type === 'Check In');
                   const auditList = typeof db.getMultiAccountAudit === 'function' ? db.getMultiAccountAudit() : [];
                   const multiDevs = auditList.filter(d => d.isMultiAccount);
 
