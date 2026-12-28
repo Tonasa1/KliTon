@@ -2086,8 +2086,8 @@ export const db = {
         const ts = item.lastActive || item.timestamp;
         if (!ts) return true;
         const itemDate = new Date(ts);
-        const afterStart = startDate ? itemDate >= new Date(startDate) : true;
-        const beforeEnd = endDate ? itemDate <= new Date(endDate + 'T23:59:59.999') : true;
+        const afterStart = startDate ? itemDate >= new Date(startDate.includes('T') ? startDate : `${startDate}T00:00:00`) : true;
+        const beforeEnd = endDate ? itemDate <= new Date(endDate.includes('T') ? endDate : `${endDate}T23:59:59.999`) : true;
         return afterStart && beforeEnd;
       });
     }
@@ -2110,7 +2110,7 @@ export const db = {
 
         if (type === 'absensi' || type === 'attendance') {
           table = 'attendance';
-          selectCols = 'id,timestamp,officer,jobdesk,type,image,latitude,longitude,gps_accuracy,is_fake_gps,notes,status,spv_approval,manager_approval';
+          selectCols = 'id,timestamp,officer,jobdesk,type,latitude,longitude,gps_accuracy,is_fake_gps,notes,status,spv_approval,manager_approval';
           dateCol = 'timestamp';
         } else if (type === 'kegiatan' || type === 'activities') {
           table = 'activities';
@@ -2226,8 +2226,8 @@ export const db = {
         const ts = item.timestamp || item.sentAt || item.sent_at;
         if (ts) {
           const itemDate = new Date(ts);
-          const afterStart = startDate ? itemDate >= new Date(startDate) : true;
-          const beforeEnd = endDate ? itemDate <= new Date(endDate + 'T23:59:59.999') : true;
+          const afterStart = startDate ? itemDate >= new Date(startDate.includes('T') ? startDate : `${startDate}T00:00:00`) : true;
+          const beforeEnd = endDate ? itemDate <= new Date(endDate.includes('T') ? endDate : `${endDate}T23:59:59.999`) : true;
           if (afterStart && beforeEnd) {
             mergedMap.set(item.id, item);
           }
